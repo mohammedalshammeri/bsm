@@ -1,0 +1,962 @@
+تمام. هذا الفلو الكامل الواقعي لنظام مثل DH Bahrain، من أول ما يدخل العميل إلى آخر ما ينتهي الطلب وتتحرك الفلوس داخل المحفظة. وبناءً على الموقع العام، النظام عندهم قائم على: طلبات توصيل، تتبع مباشر، محفظة، وطلبات سحب، مع خدمة توصيل خلال 1–5 ساعات وخيار أسرع خلال ساعة، وتطبيق/بوابة منفصلة للتسجيل والدخول.
+
+1) الصورة الكبيرة: من يربط بمن؟
+
+عندك 4 أطراف رئيسية:
+
+Customer App / Merchant App
+التاجر أو العميل ينشئ الطلب ويتابعه.
+Driver App
+السائق يستقبل الطلب، يقبله، يحدّث حالته، ويرسل موقعه.
+Admin Dashboard / Operations
+الإدارة تراقب كل الطلبات، تعين السائقين، تحل المشاكل، وتدير السحوبات.
+Backend API + Realtime Gateway + Database
+هذا هو العقل الحقيقي للنظام.
+الويب والتطبيقات كلها “واجهات” فقط.
+
+الموقع يذكر بوضوح التتبع المباشر، المحفظة، وطلبات السحب، وهذا يعني أن النظام ليس مجرد “طلب توصيل”، بل Order + Dispatch + Tracking + Wallet + Payout.
+
+2) الفلو الحقيقي من البداية للنهاية
+المرحلة A: التسجيل والدخول
+ماذا يحصل؟
+
+العميل أو التاجر أو السائق يسجل حساب.
+
+الفلو:
+الواجهة ترسل:
+POST /auth/register
+الـ API ينشئ المستخدم في قاعدة البيانات.
+إذا فيه OTP:
+POST /auth/send-otp
+ثم
+POST /auth/verify-otp
+بعد التحقق:
+POST /auth/login
+السيرفر يرجع:
+accessToken
+refreshToken
+بيانات المستخدم
+الدور role مثل:
+customer
+merchant
+driver
+admin
+ليش هذا مهم؟
+
+لأن كل واجهة بعدين تتصرف حسب الدور:
+
+التاجر يشوف طلباته ومحفظته
+السائق يشوف الطلبات المخصصة له
+الأدمن يشوف الكل
+المرحلة B: إنشاء الطلب
+
+هذا أهم جزء في النظام كله.
+
+من الواجهة
+
+العميل يفتح التطبيق أو البوابة ويعبّي:
+
+عنوان الاستلام
+عنوان التسليم
+اسم المستلم
+رقم المستلم
+ملاحظات
+نوع الشحنة
+هل الطلب عادي أو Express
+هل الدفع كاش أو من المحفظة أو لاحقاً
+وقت التنفيذ: الآن أو مجدول
+الطلب يروح للـ API
+
+POST /orders
+
+ماذا يسوي الـ Backend فعلياً؟
+يتحقق من المستخدم.
+يتحقق من صحة البيانات.
+يحسب السعر:
+حسب المسافة
+حسب المنطقة
+حسب نوع الخدمة
+حسب كونها express أو same-day
+ينشئ Order في قاعدة البيانات.
+يضع الحالة الأولى:
+PENDING
+يسجل event في سجل زمني للطلب.
+مهم جداً
+
+لازم يكون عندك جدول تاريخ حالات، ليس فقط عمود status.
+
+مثال:
+
+order_status_history
+order_id
+from_status
+to_status
+changed_by
+changed_at
+note
+
+هذا لأن أي نظام توصيل حقيقي يحتاج traceability، والموقع عندهم يركز على الشفافية والتتبع.
+
+المرحلة C: التسعير قبل تأكيد الطلب
+
+هذا الجزء كثير يطيح فيه الناس.
+
+قبل ما تنشئ الطلب فعلياً، غالباً الواجهة تحتاج تجيب تسعيرة أولية.
+
+الفلو
+
+POST /pricing/quote
+
+ترسل:
+
+pickup lat/lng
+dropoff lat/lng
+service type
+package type
+
+يرجع:
+
+estimated price
+estimated time
+VAT إن وجدت
+رسوم إضافية إن وجدت
+
+ثم إذا وافق العميل:
+POST /orders
+
+ليش هذا مهم؟
+
+حتى ما تخلط بين:
+
+تقدير السعر
+إنشاء الطلب الفعلي
+المرحلة D: توزيع الطلب على السائقين
+
+هنا يبدأ التعقيد الحقيقي.
+
+بعد إنشاء الطلب، عندك طريقتين:
+
+الطريقة 1: Auto Dispatch
+
+السيستم يبحث عن أقرب السائقين المتاحين.
+
+الطريقة 2: Manual Dispatch
+
+الأدمن يعيّن السائق بنفسه.
+
+الفلو الواقعي للـ Auto Dispatch
+السيرفر يبحث عن السائقين:
+online = true
+available = true
+داخل نطاق جغرافي معين
+يرتبهم حسب:
+القرب
+الحمل الحالي
+تقييم السائق
+نوع المركبة
+يرسل إشعار لأول مجموعة.
+أول سائق يقبل:
+النظام يعمل lock على الطلب
+يربط الطلب بالسائق
+يغير الحالة إلى:
+ASSIGNED أو ACCEPTED
+هنا أهم نقطة هندسية
+
+لازم تمنع أن سائقين يقبلون نفس الطلب في نفس اللحظة.
+
+كيف؟
+
+إما:
+
+Database transaction + row lock
+أو optimistic locking
+أو atomic update condition
+
+مثال منطقي:
+
+“حدّث الطلب إلى accepted فقط إذا حالته الحالية pending”
+
+يعني لو سائق ثاني حاول بعده، يفشل.
+
+المرحلة E: إشعار جميع الأطراف
+
+بعد قبول السائق:
+
+العميل يستلم:
+“تم قبول طلبك”
+السائق يستلم:
+تفاصيل الالتقاط والتوصيل
+الأدمن يشوف الحالة محدثة فورياً
+كيف يتم هذا؟
+
+عندك طبقتين:
+
+1. API عادي
+
+لجلب البيانات عند فتح الصفحة
+
+2. Realtime
+
+للتحديث الفوري عبر:
+
+WebSocket
+أو
+SSE
+الواقعي
+
+في أنظمة التوصيل، الأفضل غالباً:
+
+REST API للعمليات الأساسية
+WebSocket للتحديثات الحية
+المرحلة F: تحرك السائق إلى نقطة الاستلام
+السائق في تطبيقه يشوف:
+اسم العميل أو التاجر
+موقع الاستلام
+رقم التواصل
+الملاحظات
+زر “وصلت لنقطة الاستلام”
+لما يضغط:
+
+POST /orders/:id/arrive-pickup
+
+السيرفر:
+يتحقق أن السائق هو نفسه المعين على الطلب
+يتحقق أن الحالة الحالية تسمح
+يغير الحالة إلى:
+ARRIVED_PICKUP
+بعدها السائق يضغط:
+
+POST /orders/:id/picked-up
+
+فتصير الحالة:
+PICKED_UP
+
+المرحلة G: التتبع المباشر
+
+الموقع يذكر التتبع المباشر بوضوح، وهذا يعني أنك تحتاج Realtime location pipeline حقيقي.
+
+الفلو
+
+تطبيق السائق يرسل موقعه كل 5–10 ثواني مثلاً:
+POST /drivers/location
+أو عبر WebSocket:
+driver:location:update
+
+البيانات:
+
+driver_id
+lat
+lng
+heading
+speed
+accuracy
+timestamp
+السيرفر يسوي:
+حفظ آخر موقع للسائق
+وربما حفظ نقاط الرحلة المهمة
+بث التحديث للعميل والأدمن إذا عندهم طلب نشط معه
+العميل يشوف على الخريطة:
+السائق وين
+كم يبعد تقريباً
+الحالة الحالية للطلب
+نقطة مهمة جداً
+
+لا تحفظ كل نقطة GPS للأبد بنفس الكثافة، وإلا قاعدة البيانات تنفجر.
+الواقعي:
+
+تحفظ “last known location” دائماً
+وتحتفظ بـ route points بشكل مجزأ أو بفواصل أوسع
+أو في storage منفصل للتحليلات
+المرحلة H: التسليم
+
+بعد وصول السائق إلى نقطة التسليم:
+
+يضغط:
+POST /orders/:id/arrive-dropoff
+ثم عند التسليم:
+POST /orders/:id/deliver
+أحياناً تحتاج:
+OTP من المستلم
+توقيع
+صورة إثبات تسليم
+اسم المستلم
+بعدها الحالة تصير:
+
+DELIVERED
+
+السيرفر أيضاً:
+يقفل الطلب
+يسجل وقت التسليم
+يحسب مدة التنفيذ الفعلية
+يولد financial entries
+3) الفلو المالي الحقيقي: المحفظة والسحب
+
+الموقع يذكر:
+
+تتبع الرصيد
+المحفظة
+السحب خلال 24 ساعة
+وأن أرصدة المحفظة تُعالج شهرياً أو بشكل أسرع برسوم 300 فلس.
+
+هذا يعني لازم عندك Ledger System، وليس مجرد عمود “balance”.
+
+كيف تبنيها صح؟
+لا تسوي:
+user.wallet_balance = 123.400
+وتعدل الرقم كل شوي بدون تاريخ
+الصحيح:
+
+اعمل جدول حركات:
+
+wallet_transactions
+id
+user_id
+order_id nullable
+type
+amount
+direction credit/debit
+status
+reference
+created_at
+أمثلة types:
+order_charge
+delivery_fee
+adjustment
+withdrawal_request
+withdrawal_fee
+withdrawal_paid
+refund
+الفلو بعد التسليم
+
+إذا الطلب مكتمل:
+
+يدخل مبلغ مستحق للمستخدم/التاجر حسب نموذجهم
+أو يخصم الرسوم
+أو يثبت عمولة DHB
+
+يعني قد يصير:
+
+التاجر له Credit
+الشركة لها Commission
+السائق له Earning لو كان الحساب بهذا الشكل
+4) فلو السحب Withdrawal
+
+الموقع يذكر طلبات سحب ومعالجة خلال 24 ساعة.
+
+الفلو:
+المستخدم يفتح المحفظة.
+يطلب سحب:
+POST /wallet/withdrawals
+يرسل:
+amount
+bank info أو وسيلة الاستلام
+السيرفر يتحقق:
+هل الرصيد المتاح كافي؟
+هل فيه طلبات معلقة؟
+هل تجاوز الحد الأدنى؟
+ينشئ:
+withdrawal_request
+بحالة PENDING
+يجمد المبلغ:
+إما hold
+أو pending debit
+الأدمن يراجع الطلب
+عند الموافقة:
+APPROVED
+ثم PAID
+إذا رُفض:
+يرجع الرصيد للمستخدم
+نقطة محاسبية مهمة
+
+لا تخصم الرصيد نهائياً عند الطلب إلا إذا عندك نظام holds مضبوط.
+أفضل شيء:
+
+available_balance
+pending_withdrawal_balance
+5) فلو الأدمن الحقيقي
+
+لوحة الأدمن ليست شاشة جميلة فقط. هي مركز العمليات.
+
+الأدمن يحتاج يشوف:
+الطلبات الجديدة
+الطلبات الجارية
+الطلبات المتأخرة
+الطلبات الملغاة
+مواقع السائقين الآن
+حالة كل سائق:
+online
+offline
+busy
+available
+طلبات السحب
+رصيد المحافظ
+التقارير
+العمليات الأساسية:
+تعيين سائق لطلب
+إعادة تعيين سائق
+إلغاء طلب
+تعديل سعر
+إضافة تعويض
+الموافقة على السحب
+إيقاف سائق
+تفعيل/تعطيل حساب
+هذا كله يمر عبر Admin API
+
+ويحتاج audit log:
+
+من غيّر؟
+ماذا غيّر؟
+متى؟
+قبل/بعد
+6) فلو الإلغاء والمشاكل
+
+النظام الحقيقي ليس فقط happy path.
+
+لازم تبني فلوهات واضحة لحالات الخطأ:
+
+قبل قبول السائق
+
+العميل يقدر يلغي:
+POST /orders/:id/cancel
+
+بعد قبول السائق
+
+الإلغاء قد يحتاج:
+
+سبب
+رسوم إلغاء
+موافقة أدمن أو قواعد تلقائية
+إذا السائق ما تحرك
+timeout
+reassignment
+إذا السائق اعتذر
+unassign
+dispatch من جديد
+إذا فشل التسليم
+
+حالات مثل:
+
+recipient unreachable
+customer refused
+address issue
+
+ثم تتحول إلى:
+
+failed_delivery
+returned
+awaiting_admin_action
+
+إذا ما صممت هذه من البداية، النظام ينهار عند أول مشاكل تشغيل.
+
+7) كيف التطبيقات والموقع “يربطون” فعلياً؟
+
+هنا الجواب الصريح على سؤالك.
+
+التطبيق أو الموقع ما يربط “بالنظام كامل” دفعة وحدة
+
+هو يربط مع طبقات:
+
+طبقة 1: REST API
+
+للعمليات:
+
+login
+create order
+get orders
+wallet
+withdrawals
+طبقة 2: Realtime Socket
+
+للتحديث المباشر:
+
+order status changed
+driver location updated
+withdrawal approved
+new order assigned to driver
+طبقة 3: File Upload
+
+إذا فيه:
+
+إثبات تسليم
+صور
+ملفات
+طبقة 4: Push Notifications
+
+عبر Firebase / APNs مثلاً
+
+8) الفلو التقني لكل واجهة
+A. Customer / Merchant App
+عند فتح التطبيق
+يسوي refresh token
+يجيب profile
+يجيب wallet summary
+يجيب active orders
+عند إنشاء طلب
+يجيب quote
+يرسل create order
+يفتح صفحة tracking
+يشترك في socket room للطلب
+أثناء التتبع
+يسمع:
+order status
+driver location
+ETA updates
+B. Driver App
+عند تسجيل الدخول
+يرسل device token
+يفتح socket connection
+يرسل availability status
+أثناء العمل
+يستقبل new assignment
+يقبل أو يرفض
+يرسل location updates
+يغير الحالات
+عند إنهاء الطلب
+يرفع proof if needed
+يرسل delivered
+C. Admin Web
+أول ما يفتح
+dashboard summary
+live orders board
+live drivers map
+payout queue
+alerts
+ثم يسمع realtime:
+new order
+delay warning
+driver offline
+withdrawal request created
+9) قاعدة البيانات التي تحتاجها فعلياً
+
+أقل شيء:
+
+users
+id
+role
+name
+phone
+email
+status
+customers / merchants
+user_id
+company_name
+billing info
+drivers
+user_id
+vehicle type
+online status
+availability
+verification status
+addresses
+user_id
+lat
+lng
+area
+building
+road
+block
+orders
+id
+customer_id
+driver_id nullable
+pickup data
+dropoff data
+service_type
+price
+status
+scheduled_at nullable
+delivered_at nullable
+order_status_history
+order_id
+from_status
+to_status
+changed_by
+timestamp
+driver_locations
+driver_id
+lat
+lng
+timestamp
+wallets
+user_id
+current_balance
+available_balance
+pending_balance
+wallet_transactions
+user_id
+order_id nullable
+type
+amount
+status
+created_at
+withdrawal_requests
+user_id
+amount
+fee
+status
+bank details
+requested_at
+processed_at
+notifications
+user_id
+type
+title
+body
+read_at
+audit_logs
+actor_id
+entity_type
+entity_id
+action
+before_json
+after_json
+created_at
+10) الـ API الحقيقي الذي ستحتاجه
+
+هذا شكل منطقي كبداية:
+
+Auth
+POST /auth/register
+POST /auth/login
+POST /auth/refresh
+POST /auth/logout
+Profile
+GET /me
+PATCH /me
+Orders
+POST /pricing/quote
+POST /orders
+GET /orders
+GET /orders/:id
+POST /orders/:id/cancel
+Driver actions
+POST /driver/availability
+GET /driver/orders/current
+POST /driver/orders/:id/accept
+POST /driver/orders/:id/reject
+POST /driver/orders/:id/arrive-pickup
+POST /driver/orders/:id/picked-up
+POST /driver/orders/:id/arrive-dropoff
+POST /driver/orders/:id/deliver
+POST /driver/location
+Wallet
+GET /wallet
+GET /wallet/transactions
+POST /wallet/withdrawals
+GET /wallet/withdrawals
+Admin
+GET /admin/orders
+PATCH /admin/orders/:id/assign-driver
+PATCH /admin/orders/:id/status
+GET /admin/drivers/live
+GET /admin/withdrawals
+PATCH /admin/withdrawals/:id/approve
+PATCH /admin/withdrawals/:id/reject
+11) أين الواقع الصعب فعلاً؟
+
+أنت كنت تبغى كلام عقلاني، فهذه هي الحقيقة:
+
+الصعب ليس “ربط API”
+
+الصعب هو هذه الأشياء:
+
+منع التعارض
+
+سائقين لا يقبلون نفس الطلب.
+
+ضبط الحالة
+
+لا ينتقل الطلب من PENDING إلى DELIVERED مباشرة.
+
+الأمان
+
+السائق لا يعدّل طلب شخص آخر.
+
+إعادة المحاولة
+
+إذا الإنترنت قطع وقت التسليم.
+
+التتبع
+
+إذا السائق قفل GPS أو التطبيق بالخلفية.
+
+المحاسبة
+
+الرصيد لا يختل مع الإلغاء أو الاسترجاع أو السحب.
+
+العمليات
+
+الأدمن يحتاج أدوات تدخل يدوي.
+
+12) الفلو الزمني الكامل بشكل مختصر جداً
+
+هذا هو الخط الزمني للنظام:
+
+المستخدم يسجل ويدخل
+يطلب تسعيرة
+ينشئ طلب
+الطلب يدخل PENDING
+النظام يوزع الطلب
+سائق يقبل
+الحالة ACCEPTED
+السائق يتحرك للاستلام
+الحالة ARRIVED_PICKUP
+يستلم الشحنة
+الحالة PICKED_UP
+يرسل موقعه بشكل حي
+يصل للتسليم
+الحالة ARRIVED_DROPOFF
+يسلم الشحنة
+الحالة DELIVERED
+النظام ينشئ القيود المالية
+الرصيد يظهر بالمحفظة
+المستخدم يطلب سحب
+الأدمن يراجع السحب
+السحب يُدفع أو يُرفض
+13) لو أنت ستبنيه، ما التقسيم الصح للمشروع؟
+
+أنصحك تبنيه كذا:
+
+backend
+NestJS
+PostgreSQL
+Prisma
+Redis
+WebSocket gateway
+Queue jobs
+customer portal / merchant portal
+Next.js
+admin dashboard
+Next.js
+driver app
+React Native / Expo
+customer app
+React Native / Expo أو Web portal فقط حسب الاتفاق
+services إضافية
+Push notifications
+SMS/OTP
+Maps/geocoding
+File storage
+14) التسلسل الصحيح للتنفيذ
+
+لا تبدأ بكل شيء دفعة واحدة.
+
+المرحلة 1
+auth
+users
+orders
+basic admin
+manual assignment
+المرحلة 2
+driver app
+realtime order updates
+live driver location
+المرحلة 3
+wallet ledger
+withdrawals
+reports
+المرحلة 4
+auto dispatch
+analytics
+SLA monitoring
+advanced alerts
+15) الصيغة الواقعية التي تقولها للعميل
+
+قل له بهذا المعنى:
+
+النظام ليس مجرد تطبيق.
+هو 4 أجزاء مترابطة:
+واجهة عميل/تاجر، واجهة سائق، لوحة تحكم، وBackend مركزي فيه API + تتبع مباشر + محفظة + سحب.
+وأي تنفيذ احترافي لازم يبدأ بتحليل الفلو التشغيلي الكامل، ثم تصميم قاعدة البيانات، ثم الـ API، ثم الواجهات.
+
+هذا كلام مهني وواقعي.
+
+إذا تبي، أقدر الآن أعطيك المرحلة التالية مباشرة:
+تصميم قاعدة البيانات كاملة + حالات الطلب + أدوار المستخدمين + API contract بشكل جاهز تبدأ تبني عليه.
+
+وش الاشياء الي لازم اجهزها من الان ؟
+
+سؤالك هذا هو الفرق بين واحد بيخرب المشروع وواحد بيسويه صح من أول مرة 👏
+خلني أعطيك الجواب الواقعي بدون تجميل:
+
+🔥 الأشياء اللي لازم تجهزها قبل ما تكتب ولا سطر كود
+🧱 1. Scope واضح (أهم شي في المشروع كله)
+
+إذا ما سويته = المشروع بينفجر عليك
+
+لازم تكتب:
+كم تطبيق؟
+Customer؟
+Driver؟
+Admin؟
+هل فيه موقع؟
+هل فيه محفظة؟
+هل فيه تتبع مباشر؟
+هل فيه دفع إلكتروني؟
+⚠️ مثال
+
+لا تكتب:
+
+"نظام توصيل كامل"
+
+اكتب:
+
+"نظام يحتوي على 3 واجهات + محفظة + تتبع مباشر + لوحة تحكم"
+
+📊 2. Flow كامل (اللي عطيتك إياه)
+
+لكن الآن لازم تسويه بشكل رسمي:
+
+حوّله إلى:
+PDF
+أو Notion
+أو Google Docs
+
+واكتبه كذا:
+
+Create Order flow
+Assign Driver flow
+Tracking flow
+Wallet flow
+Withdrawal flow
+🧠 3. تعريف الأدوار (Roles)
+
+لا تبدأ بدونها ❌
+
+حدد:
+
+Customer
+Merchant (إذا فيه)
+Driver
+Admin
+Super Admin (اختياري)
+لكل Role اكتب:
+وش يقدر يسوي؟
+وش ما يقدر يسوي؟
+🗄️ 4. Database Design (مبدئي)
+
+لازم ترسمها قبل الكود
+
+أقل شي:
+users
+orders
+drivers
+wallets
+transactions
+withdrawals
+❗ لا تبدأ Prisma قبل ما ترسمها
+
+حتى لو رسمتها على ورق
+
+🔗 5. API Contract (خطير جداً)
+
+هذا اللي يخلي الفريق ما يتخبط
+
+مثال:
+POST /orders
+GET /orders/:id
+POST /orders/:id/accept
+لكل API اكتب:
+request
+response
+errors
+📱 6. تقسيم الواجهات (Screens)
+Customer App:
+login
+create order
+tracking
+wallet
+Driver App:
+orders list
+active order
+map
+Admin:
+dashboard
+orders
+drivers
+withdrawals
+❗ بدون هذا:
+
+راح تضيع في UI وتعيد شغل 100 مرة
+
+📍 7. خرائط + GPS
+
+من الآن لازم تقرر:
+
+Google Maps؟
+Mapbox؟
+لازم تجهز:
+API key
+حساب مفعل
+billing
+🔔 8. الإشعارات (Push Notifications)
+
+حدد:
+
+Firebase؟
+OneSignal؟
+لازم تجهز:
+project
+keys
+config
+💳 9. الدفع (إذا فيه)
+
+بما أنك في البحرين:
+
+BenefitPay
+أو AFS
+لازم تسأل العميل:
+هل عندهم حساب جاهز؟
+أو أنت بتسويه؟
+🧪 10. بيئة التطوير (Dev Setup)
+
+جهز من البداية:
+
+Backend repo
+Mobile repo
+Admin repo
++ environments:
+dev
+staging
+production
+🔐 11. نظام الصلاحيات (Permissions)
+
+لا تقول “بعدين”
+
+من الآن:
+
+Driver ما يشوف إلا طلباته
+Admin يشوف الكل
+Customer يشوف طلباته فقط
+🧾 12. Logging + Tracking
+
+لازم من البداية:
+
+كل تغيير في الطلب يتسجل
+كل عملية مالية تتسجل
+⚠️ 13. الاتفاق مع العميل (Business)
+
+أهم من الكود نفسه:
+
+اسأله:
+كم عدد الطلبات يومياً المتوقع؟
+كم عدد السائقين؟
+هل فيه SLA (وقت توصيل محدد)؟
+هل فيه عمولة؟
+💰 14. نموذج الربح (Critical)
+
+لا تبدأ بدون ما تفهم:
+
+من يدفع؟
+من يأخذ العمولة؟
+متى تنزل الفلوس؟
+🧨 15. Timeline حقيقي
+
+قسم المشروع:
+
+Phase 1:
+Auth + Orders + Admin basic
+Phase 2:
+Driver app + tracking
+Phase 3:
+Wallet + withdrawals
